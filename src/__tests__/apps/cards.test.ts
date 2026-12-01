@@ -191,3 +191,35 @@ describe("showRunners", () => {
     expect(r.text).toBe("No runners found in project demo.");
   });
 });
+
+describe("review round 2", () => {
+  it("refuses to label data with another instance when rundeck_connect switches mid-call", async () => {
+    route({
+      [`GET /job/${JOB_ID}`]: [{ name: "Deploy", options: [] }],
+      [`GET /job/${JOB_ID}/executions`]: { executions: [] },
+    });
+    const inner = mockFetch.getMockImplementation()!;
+    mockFetch.mockImplementationOnce(async (input, init) => {
+      configManager.setRundeckConnection("https://prod.example.com", "other-token");
+      return inner(input, init);
+    });
+    await expect(showJob({ project: "ops", job: JOB_ID })).rejects.toThrow("different Rundeck instance");
+  });
+
+  it("keeps multivalued metadata and tells the model which instance to pass", async () => {
+    route({
+      [`GET /job/${JOB_ID}`]: [{ name: "Deploy", options: [{ name: "regions", enforced: true, multivalued: true, delimiter: ";", values: ["a", "b"] }] }],
+      [`GET /job/${JOB_ID}/executions`]: { executions: [] },
+    });
+    const r = await showJob({ project: "ops", job: JOB_ID, options: { regions: "a;b" } });
+    expect(r.data.options).toEqual([expect.objectContaining({ multivalued: true, delimiter: ";", value: "a;b" })]);
+    expect(r.text).toContain(`instance ${currentInstanceTag()}`);
+  });
+
+  it("renders secure options as password fields before the enforced-choice select", () => {
+    const i = CARD_HTML.indexOf("if(o.secure){input=");
+    expect(i).toBeGreaterThan(0);
+    expect(i).toBeLessThan(CARD_HTML.indexOf("o.enforced){"));
+    expect(CARD_HTML).toContain('Pass instance "');
+  });
+});

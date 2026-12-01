@@ -33,10 +33,10 @@ export const showRunnersSchema = z.object({
 
 export const SHOW_JOB_DESCRIPTION = `Show a Rundeck job as a card: description, options (prefilled with your proposed values) and its last run, with a **Run** button for the user.
 
-**Use this to propose a job** instead of asking "shall I run it?" in text: the user reviews the options and clicks Run (that click is the confirmation). Find the project and job first (e.g. api_call GET /project/{project}/jobs).`;
+**Use this to propose a job**: show the job and its options and ask the user to confirm in chat; run it with run_job only after an explicit yes. In clients that render cards the user can also click Run on the card (that click is the confirmation), but don't rely on the card being visible. Find the project and job first (e.g. api_call GET /project/{project}/jobs).`;
 export const RUN_JOB_DESCRIPTION = `Run a Rundeck job and show its execution as a live card (status, node, log tail).
 
-Read-only jobs (health checks, status, listings: nothing in them changes state) can be run directly. Jobs that change state (deploy, rollback, restart, scale...) only after the user explicitly confirmed this exact job and options in the conversation (or clicked Run on the job card).`;
+Read-only jobs (health checks, status, listings: nothing in them changes state) can be run directly. Jobs that change state (deploy, rollback, restart, scale...) only after the user explicitly confirmed this exact job and options in the conversation (or clicked Run on the job card). When the job came from a show_job result, pass its \`instance\` tag so the run is refused if the Rundeck instance changed since.`;
 export const EXECUTION_STATUS_DESCRIPTION = `Show the current status of a Rundeck execution as a card (status, duration, node, last log lines).`;
 export const SHOW_RUNNERS_DESCRIPTION = `Show the user's Rundeck runners as cards: status, description, tags (which CLIs they have, e.g. kubectl), projects and the node filter for ad-hoc commands.
 
@@ -57,18 +57,24 @@ export function assertSameInstance(instance?: string): void {
   }
 }
 
-async function get(endpoint: string, query_params?: Record<string, string>): Promise<any> {
+/**
+ * GET bound to the instance a call started on: refuses to send the request,
+ * and to use its response, if rundeck_connect switched instances meanwhile.
+ */
+async function get(endpoint: string, query_params: Record<string, string> | undefined, tag: string): Promise<any> {
+  assertSameInstance(tag);
   const r = await rundeckApiCall({ endpoint, method: "GET", query_params });
+  assertSameInstance(tag);
   if (r.status >= 400) throw new Error(`GET ${endpoint} → HTTP ${r.status}: ${JSON.stringify(r.body).slice(0, 300)}`);
   return r.body;
 }
 
-async function resolveJobId(project: string, job: string): Promise<string> {
+async function resolveJobId(project: string, job: string, tag: string): Promise<string> {
   if (UUID.test(job)) return job;
   const i = job.lastIndexOf("/");
   const name = i >= 0 ? job.slice(i + 1) : job;
   const group = i >= 0 ? job.slice(0, i) : undefined;
-  const list = await get(`/project/${encodeURIComponent(project)}/jobs`);
+  const list = await get(`/project/${encodeURIComponent(project)}/jobs`, undefined, tag);
   const hits = (Array.isArray(list) ? list : []).filter(
     (j: any) => j.name === name && (group === undefined || (j.group || "") === group)
   );
@@ -88,8 +94,10 @@ export interface CardResult {
 /** `uiSupported`: the client renders MCP Apps (declared the io.modelcontextprotocol/ui extension). */
 export async function showJob(params: z.infer<typeof showJobSchema>, uiSupported = false): Promise<CardResult> {
   const p = showJobSchema.parse(params);
-  const id = await resolveJobId(p.project, p.job);
-  const defs = await get(`/job/${id}`, { format: "json" });
+  // Capture the instance first: every read and the card's tag must come from the same one.
+  const tag = currentInstanceTag();
+  const id = await resolveJobId(p.project, p.job, tag);
+  const defs = await get(`/job/${id}`, { format: "json" }, tag);
   const def = Array.isArray(defs) ? defs[0] : defs;
   const proposed = p.options ?? {};
   const options = (def?.options ?? []).map((o: any) => {
@@ -99,6 +107,8 @@ export async function showJob(params: z.infer<typeof showJobSchema>, uiSupported
       required: !!o.required,
       enforced: !!o.enforced,
       secure,
+      multivalued: !!o.multivalued,
+      delimiter: o.multivalued ? String(o.delimiter || ",") : undefined,
       values: Array.isArray(o.values) ? o.values : undefined,
       // Never echo a secret value back (not even a proposed one); the user types it in the card.
       value: secure ? "" : proposed[o.name] ?? o.value ?? "",
@@ -107,15 +117,16 @@ export async function showJob(params: z.infer<typeof showJobSchema>, uiSupported
   });
   let lastExecution: Record<string, unknown> | undefined;
   try {
-    const ex = await get(`/job/${id}/executions`, { max: "1" });
+    const ex = await get(`/job/${id}/executions`, { max: "1" }, tag);
     const e = ex?.executions?.[0];
     if (e) lastExecution = { id: e.id, status: e.status, date: e["date-started"]?.date, permalink: e.permalink };
   } catch {
     /* last run is optional */
   }
+  assertSameInstance(tag);
   const data = {
     kind: "job",
-    instance: currentInstanceTag(),
+    instance: tag,
     id,
     project: p.project,
     name: def?.name,
@@ -130,7 +141,7 @@ export async function showJob(params: z.infer<typeof showJobSchema>, uiSupported
     text:
       `Proposed job: ${p.project} → ${def?.group ? def.group + "/" : ""}${def?.name} (id ${id})` +
       (opts ? ` with ${opts}` : "") +
-      `. Show the user this job and these options and ask them to confirm in chat; run it with run_job (job_id ${id}) only after an explicit yes.` +
+      `. Show the user this job and these options and ask them to confirm in chat; run it with run_job (job_id ${id}, instance ${tag}) only after an explicit yes.` +
       (uiSupported ? ` They may also see a card with a Run button; don't rely on it being visible.` : ``),
     data,
   };
@@ -141,11 +152,11 @@ function fmtDuration(ms: number): string {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
-export async function executionCard(executionId: string | number, title?: string): Promise<CardResult> {
-  const e = await get(`/execution/${executionId}`);
+export async function executionCard(executionId: string | number, title?: string, tag = currentInstanceTag()): Promise<CardResult> {
+  const e = await get(`/execution/${executionId}`, undefined, tag);
   let log = "";
   try {
-    const out = await get(`/execution/${executionId}/output`, { lastlines: "20" });
+    const out = await get(`/execution/${executionId}/output`, { lastlines: "20" }, tag);
     const lines = (Array.isArray(out?.entries) ? out.entries : []).map((x: any) => x.log).filter((l: unknown) => l != null);
     log = lines.slice(-20).join("\n");
   } catch {
@@ -154,9 +165,10 @@ export async function executionCard(executionId: string | number, title?: string
   const start = e?.["date-started"]?.unixtime;
   const end = e?.["date-ended"]?.unixtime;
   const nodes = [...(e?.successfulNodes ?? []), ...(e?.failedNodes ?? [])];
+  assertSameInstance(tag);
   const data = {
     kind: "execution",
-    instance: currentInstanceTag(),
+    instance: tag,
     id: e?.id ?? executionId,
     project: e?.project,
     status: e?.status,
@@ -176,16 +188,17 @@ export async function executionCard(executionId: string | number, title?: string
 export async function runJob(params: z.infer<typeof runJobSchema>): Promise<CardResult> {
   const p = runJobSchema.parse(params);
   assertSameInstance(p.instance);
+  const tag = p.instance ?? currentInstanceTag();
   const r = await rundeckApiCall({ endpoint: `/job/${p.job_id}/run`, method: "POST", body: { options: p.options ?? {} } });
   const id = (r.body as any)?.id;
   if (r.status >= 400 || !id) throw new Error(`Could not run job (HTTP ${r.status}): ${JSON.stringify(r.body).slice(0, 300)}`);
   try {
-    return await executionCard(id);
+    return await executionCard(id, undefined, tag);
   } catch (err) {
     // The job already started: never report this as a failed run (that invites a second run).
     return {
-      text: `Job started as execution ${id}, but reading its status failed (${(err as Error).message}). Do NOT run it again; check it with execution_status (execution_id ${id}).`,
-      data: { kind: "execution", instance: currentInstanceTag(), id, status: "running", title: "Execution " + id, log: "" },
+      text: `Job started as execution ${id}, but reading its status failed (${(err as Error).message}). Do NOT run it again; check it with execution_status (execution_id ${id}, instance ${tag}).`,
+      data: { kind: "execution", instance: tag, id, status: "running", title: "Execution " + id, log: "" },
     };
   }
 }
@@ -193,7 +206,7 @@ export async function runJob(params: z.infer<typeof runJobSchema>): Promise<Card
 export async function executionStatus(params: z.infer<typeof executionStatusSchema>): Promise<CardResult> {
   const p = executionStatusSchema.parse(params);
   assertSameInstance(p.instance);
-  return executionCard(p.execution_id);
+  return executionCard(p.execution_id, undefined, p.instance ?? currentInstanceTag());
 }
 
 export interface RunnerInfo {
@@ -247,7 +260,7 @@ async function projectRunners(project: string): Promise<Omit<RunnerInfo, "projec
   if (!Array.isArray(list) || !list.length) return [];
   let nodes: Record<string, Record<string, unknown>> = {};
   try {
-    const n = await get(`/project/${encodeURIComponent(project)}/resources`);
+    const n = await get(`/project/${encodeURIComponent(project)}/resources`, undefined, currentInstanceTag());
     if (n && typeof n === "object") nodes = n;
   } catch {
     /* the node filter is optional */
@@ -276,7 +289,7 @@ export async function showRunners(params: z.infer<typeof showRunnersSchema>): Pr
   if (p.project) {
     projects = [p.project];
   } else {
-    const list = await get("/projects");
+    const list = await get("/projects", undefined, currentInstanceTag());
     projects = (Array.isArray(list) ? list : []).map((x: any) => String(x.name));
   }
   // Names are only unique within a scope, so merge by runner id.

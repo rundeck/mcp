@@ -44,9 +44,15 @@ pre{background:var(--chip);border:1px solid var(--line);border-radius:6px;paddin
 
   function renderJob(d){
     var rows=(d.options||[]).map(function(o){
-      var input=o.values&&o.values.length&&o.enforced
-        ?'<select data-opt="'+esc(o.name)+'">'+o.values.map(function(v){return '<option'+(v===o.value?' selected':'')+'>'+esc(v)+'</option>'}).join('')+'</select>'
-        :'<input data-opt="'+esc(o.name)+'"'+(o.secure?' data-secure="1" type="password" autocomplete="off"':'')+' value="'+esc(o.secure?'':(o.value||''))+'" placeholder="'+(o.required?'required':'optional')+'">';
+      var input;
+      // Secure options are always a password field, even with enforced choices: their value must never be shown.
+      if(o.secure){input='<input data-opt="'+esc(o.name)+'" data-secure="1" type="password" autocomplete="off" value="" placeholder="'+(o.required?'required':'optional')+'">'}
+      else if(o.values&&o.values.length&&o.enforced){
+        var multi=o.multivalued,delim=o.delimiter||',',sel=multi?String(o.value||'').split(delim):[String(o.value||'')];
+        // An optional single-value option keeps an empty choice so it can stay unset.
+        var empty=!multi&&!o.required?'<option value=""'+(o.value?'':' selected')+'></option>':'';
+        input='<select data-opt="'+esc(o.name)+'"'+(multi?' multiple data-delim="'+esc(delim)+'"':'')+'>'+empty+o.values.map(function(v){return '<option value="'+esc(v)+'"'+(sel.indexOf(v)>=0?' selected':'')+'>'+esc(v)+'</option>'}).join('')+'</select>'}
+      else{input='<input data-opt="'+esc(o.name)+'" value="'+esc(o.value||'')+'" placeholder="'+(o.required?'required':'optional')+'">'}
       return '<tr><td class="k">'+esc(o.name)+(o.required?' *':'')+'</td><td>'+input+'</td></tr>'}).join('');
     var last=d.lastExecution?'<div class="sub" style="margin-top:8px">Last run: '+badge(d.lastExecution.status)+' '+esc(d.lastExecution.date||'')+' '+link(d.lastExecution.permalink,'#'+d.lastExecution.id)+'</div>':'';
     root.innerHTML='<div class="card"><div class="top"><div><div class="sub">'+esc(d.project)+(d.group?' · '+esc(d.group):'')+'</div><h1>'+esc(d.name)+'</h1></div><span class="badge">Rundeck job</span></div>'+
@@ -54,10 +60,12 @@ pre{background:var(--chip);border:1px solid var(--line);border-radius:6px;paddin
       '<div class="actions"><button class="primary" id="run">Run job</button>'+link(d.permalink)+'</div><div class="err" id="err"></div></div>';
     document.getElementById('run').onclick=function(){
       var b=this,opts={};b.disabled=true;b.textContent='Starting…';
-      Array.prototype.forEach.call(root.querySelectorAll('[data-opt]'),function(el){if(el.value!=='')opts[el.getAttribute('data-opt')]=el.value});
+      Array.prototype.forEach.call(root.querySelectorAll('[data-opt]'),function(el){
+        var v=el.multiple?Array.prototype.filter.call(el.options,function(x){return x.selected}).map(function(x){return x.value}).join(el.getAttribute('data-delim')||','):el.value;
+        if(v!=='')opts[el.getAttribute('data-opt')]=v});
       var secret={};Array.prototype.forEach.call(root.querySelectorAll('[data-secure]'),function(el){secret[el.getAttribute('data-opt')]=1});
       var label=Object.keys(opts).map(function(k){return k+'='+(secret[k]?'(secure, not shown)':opts[k])}).join(', ');
-      var prompt='Yes, run the Rundeck job '+d.project+' → '+(d.group?d.group+'/':'')+d.name+' (job_id '+d.id+')'+(label?' with '+label:'')+'.';
+      var prompt='Yes, run the Rundeck job '+d.project+' → '+(d.group?d.group+'/':'')+d.name+' (job_id '+d.id+')'+(label?' with '+label:'')+'.'+(d.instance?' Pass instance "'+d.instance+'" to run_job.':'');
       var args={job_id:d.id,options:opts};if(d.instance)args.instance=d.instance;
       callTool('run_job',args).then(function(r){render(r.structuredContent)}).catch(function(e){
         if(e&&e.toolError){b.disabled=false;b.textContent='Run job';document.getElementById('err').textContent=e.message;return}
