@@ -147,6 +147,18 @@ function recordToolMetrics(tool: string, outcome: ToolCallOutcome, durationMs: n
   toolDuration().record(durationMs, attrs);
 }
 
+/** Label value used for any tool name outside the registered allowlist. */
+export const UNKNOWN_TOOL_LABEL = "unknown";
+
+/**
+ * Map a client-supplied tool name to a bounded metric label: registered names
+ * pass through, everything else collapses to "unknown" so arbitrary names
+ * cannot inflate metric cardinality.
+ */
+export function normalizeToolLabel(name: string, allowed: ReadonlySet<string>): string {
+  return allowed.has(name) ? name : UNKNOWN_TOOL_LABEL;
+}
+
 export async function recordToolCall<T extends CallToolResult | InputRequiredResult>(
   tool: string,
   fn: () => Promise<T>,

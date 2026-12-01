@@ -47,7 +47,7 @@ import {
 } from "./tools/tool-descriptions.js";
 import { configManager } from "./config.js";
 import { logger } from "./utils/logger.js";
-import { initTelemetry, recordToolCall, shutdownTelemetry } from "./telemetry.js";
+import { initTelemetry, normalizeToolLabel, recordToolCall, shutdownTelemetry } from "./telemetry.js";
 import { z } from "zod";
 import {
   getJobCreationGuidance,
@@ -357,7 +357,11 @@ server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Prom
   logger.logRequest("tools/call", request.params);
   logger.logToolCall(name, args);
 
-  return recordToolCall(name, async () => {
+  const allowedToolLabels = new Set(REGISTERED_TOOL_NAMES);
+  if (configManager.hasInstanceRegistry()) {
+    allowedToolLabels.add("rundeck_connect");
+  }
+  return recordToolCall(normalizeToolLabel(name, allowedToolLabels), async () => {
   try {
     switch (name) {
       case "api_call": {
@@ -633,11 +637,36 @@ server.onerror = (error) => {
 
 let stdioHandle: { close(): Promise<void> } | undefined;
 
-process.on("SIGINT", async () => {
-  await stdioHandle?.close();
-  await shutdownTelemetry();
-  process.exit(0);
-});
+let shuttingDown: Promise<void> | undefined;
+
+/**
+ * Idempotent shutdown shared by SIGINT, SIGTERM (Docker's default stop signal)
+ * and stdin EOF (MCP client disconnect): close the transport and flush pending
+ * telemetry before exiting so the last export interval isn't lost.
+ */
+function shutdown(reason: string): Promise<void> {
+  if (!shuttingDown) {
+    shuttingDown = (async () => {
+      logger.info(`Shutting down (${reason})`);
+      try {
+        await stdioHandle?.close();
+      } catch (error) {
+        logger.error("Error closing stdio transport", error);
+      }
+      try {
+        await shutdownTelemetry();
+      } catch (error) {
+        logger.error("Error flushing telemetry", error);
+      }
+      process.exit(0);
+    })();
+  }
+  return shuttingDown;
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.stdin.on("end", () => void shutdown("stdin EOF"));
 
 async function main() {
   initTelemetry();

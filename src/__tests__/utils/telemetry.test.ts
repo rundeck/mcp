@@ -3,6 +3,7 @@ import {
   classifyToolCallOutcome,
   initTelemetry,
   isTelemetryEnabled,
+  normalizeToolLabel,
   recordToolCall,
   shouldEnableTelemetry,
   shutdownTelemetry,
@@ -76,5 +77,12 @@ describe("telemetry", () => {
       content: [{ type: "text", text: "ok" }],
     }));
     expect(result.content[0].text).toBe("ok");
+  });
+
+  it("normalizeToolLabel keeps registered names and collapses others to unknown", () => {
+    const allowed = new Set(["api_call", "docs_search"]);
+    expect(normalizeToolLabel("api_call", allowed)).toBe("api_call");
+    expect(normalizeToolLabel("made_up_tool_123", allowed)).toBe("unknown");
+    expect(normalizeToolLabel("", allowed)).toBe("unknown");
   });
 });

@@ -91,3 +91,8 @@ ENV OTEL_SERVICE_NAME=rundeck-mcp \
     OTEL_EXPORTER_OTLP_PROTOCOL=grpc \
     OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_COLLECTOR_ENDPOINT} \
     OTEL_METRIC_EXPORT_INTERVAL=60000
+
+# ── Default target ───────────────────────────────────────────────────────────
+# Must stay LAST: `docker build` without --target builds the final stage, and
+# release/smoke-test builds rely on that being the telemetry-free production image.
+FROM production AS release
