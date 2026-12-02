@@ -361,7 +361,7 @@ server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Prom
   if (configManager.hasInstanceRegistry()) {
     allowedToolLabels.add("rundeck_connect");
   }
-  return recordToolCall(normalizeToolLabel(name, allowedToolLabels), async () => {
+  return trackInFlight(recordToolCall(normalizeToolLabel(name, allowedToolLabels), async () => {
   try {
     switch (name) {
       case "api_call": {
@@ -403,7 +403,11 @@ server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Prom
           }
         }
         const apiResult = await rundeckApiCall(parsed);
-        return { content: [{ type: "text", text: JSON.stringify(apiResult, null, 2) }] };
+        return {
+          content: [{ type: "text", text: JSON.stringify(apiResult, null, 2) }],
+          // Non-2xx Rundeck responses are failures, both for the client and for tool metrics.
+          isError: apiResult.status < 200 || apiResult.status >= 300,
+        };
       }
 
       case "api_list": {
@@ -563,7 +567,7 @@ server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Prom
       isError: true,
     };
   }
-  });
+  }));
 });
 
 // ── Prompts ────────────────────────────────────────────────────────────────
@@ -639,15 +643,41 @@ let stdioHandle: { close(): Promise<void> } | undefined;
 
 let shuttingDown: Promise<void> | undefined;
 
+/** tools/call handlers still running; shutdown waits for them (bounded). */
+const inFlight = new Set<Promise<unknown>>();
+const SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000;
+
+function trackInFlight<T>(promise: Promise<T>): Promise<T> {
+  inFlight.add(promise);
+  const remove = () => inFlight.delete(promise);
+  promise.then(remove, remove);
+  return promise;
+}
+
+async function drainInFlight(timeoutMs: number): Promise<void> {
+  if (inFlight.size === 0) return;
+  logger.info(`Waiting for ${inFlight.size} in-flight tool call(s) to finish`);
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  const outcome = await Promise.race([Promise.allSettled([...inFlight]).then(() => "drained" as const), timeout]);
+  clearTimeout(timer);
+  if (outcome === "timeout") {
+    logger.warn(`Shutdown drain timed out after ${timeoutMs}ms with ${inFlight.size} tool call(s) still running`);
+  }
+}
+
 /**
  * Idempotent shutdown shared by SIGINT, SIGTERM (Docker's default stop signal)
- * and stdin EOF (MCP client disconnect): close the transport and flush pending
- * telemetry before exiting so the last export interval isn't lost.
+ * and stdin EOF (MCP client disconnect): wait (bounded) for in-flight tool calls,
+ * close the transport and flush pending telemetry before exiting so the last export interval isn't lost.
  */
 function shutdown(reason: string): Promise<void> {
   if (!shuttingDown) {
     shuttingDown = (async () => {
       logger.info(`Shutting down (${reason})`);
+      await drainInFlight(SHUTDOWN_DRAIN_TIMEOUT_MS);
       try {
         await stdioHandle?.close();
       } catch (error) {
