@@ -47,6 +47,7 @@ import {
 } from "./tools/tool-descriptions.js";
 import { configManager } from "./config.js";
 import { logger } from "./utils/logger.js";
+import { initTelemetry, normalizeToolLabel, recordToolCall, shutdownTelemetry } from "./telemetry.js";
 import { z } from "zod";
 import {
   getJobCreationGuidance,
@@ -356,6 +357,11 @@ server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Prom
   logger.logRequest("tools/call", request.params);
   logger.logToolCall(name, args);
 
+  const allowedToolLabels = new Set(REGISTERED_TOOL_NAMES);
+  if (configManager.hasInstanceRegistry()) {
+    allowedToolLabels.add("rundeck_connect");
+  }
+  return trackInFlight(recordToolCall(normalizeToolLabel(name, allowedToolLabels), async () => {
   try {
     switch (name) {
       case "api_call": {
@@ -397,7 +403,11 @@ server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Prom
           }
         }
         const apiResult = await rundeckApiCall(parsed);
-        return { content: [{ type: "text", text: JSON.stringify(apiResult, null, 2) }] };
+        return {
+          content: [{ type: "text", text: JSON.stringify(apiResult, null, 2) }],
+          // Non-2xx Rundeck responses are failures, both for the client and for tool metrics.
+          isError: apiResult.status < 200 || apiResult.status >= 300,
+        };
       }
 
       case "api_list": {
@@ -557,6 +567,7 @@ server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Prom
       isError: true,
     };
   }
+  }));
 });
 
 // ── Prompts ────────────────────────────────────────────────────────────────
@@ -630,12 +641,65 @@ server.onerror = (error) => {
 
 let stdioHandle: { close(): Promise<void> } | undefined;
 
-process.on("SIGINT", async () => {
-  await stdioHandle?.close();
-  process.exit(0);
-});
+let shuttingDown: Promise<void> | undefined;
+
+/** tools/call handlers still running; shutdown waits for them (bounded). */
+const inFlight = new Set<Promise<unknown>>();
+const SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000;
+
+function trackInFlight<T>(promise: Promise<T>): Promise<T> {
+  inFlight.add(promise);
+  const remove = () => inFlight.delete(promise);
+  promise.then(remove, remove);
+  return promise;
+}
+
+async function drainInFlight(timeoutMs: number): Promise<void> {
+  if (inFlight.size === 0) return;
+  logger.info(`Waiting for ${inFlight.size} in-flight tool call(s) to finish`);
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  const outcome = await Promise.race([Promise.allSettled([...inFlight]).then(() => "drained" as const), timeout]);
+  clearTimeout(timer);
+  if (outcome === "timeout") {
+    logger.warn(`Shutdown drain timed out after ${timeoutMs}ms with ${inFlight.size} tool call(s) still running`);
+  }
+}
+
+/**
+ * Idempotent shutdown shared by SIGINT, SIGTERM (Docker's default stop signal)
+ * and stdin EOF (MCP client disconnect): wait (bounded) for in-flight tool calls,
+ * close the transport and flush pending telemetry before exiting so the last export interval isn't lost.
+ */
+function shutdown(reason: string): Promise<void> {
+  if (!shuttingDown) {
+    shuttingDown = (async () => {
+      logger.info(`Shutting down (${reason})`);
+      await drainInFlight(SHUTDOWN_DRAIN_TIMEOUT_MS);
+      try {
+        await stdioHandle?.close();
+      } catch (error) {
+        logger.error("Error closing stdio transport", error);
+      }
+      try {
+        await shutdownTelemetry();
+      } catch (error) {
+        logger.error("Error flushing telemetry", error);
+      }
+      process.exit(0);
+    })();
+  }
+  return shuttingDown;
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.stdin.on("end", () => void shutdown("stdin EOF"));
 
 async function main() {
+  initTelemetry();
   // serveStdio() (rather than a hand-wired `new StdioServerTransport()` +
   // `server.connect(...)`) owns the era decision for the connection: the
   // opening exchange selects 2025-era or 2026-07-28, one instance from the
