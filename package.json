@@ -22,16 +22,18 @@
   },
   "scripts": {
     "prepack": "npm run build",
-    "build": "tsc",
+    "build": "npm run build:card && tsc",
     "start": "node dist/index.js",
-    "dev": "concurrently -n typescript,server -c blue,green \"tsc --watch --preserveWatchOutput\" \"nodemon\"",
+    "dev": "npm run build:card && concurrently -n typescript,server -c blue,green \"tsc --watch --preserveWatchOutput\" \"nodemon\"",
     "postinstall": "node scripts/download-docs.mjs",
     "docs:update": "node scripts/download-docs.mjs --force",
     "release:pr": "./scripts/release/prepare-release.sh",
     "test": "env -u RUNDECK_URL -u RUNDECK_TOKEN -u RUNDECK_INSTANCES -u RUNDECK_API_VERSION NODE_OPTIONS=--experimental-vm-modules jest",
     "test:watch": "env -u RUNDECK_URL -u RUNDECK_TOKEN -u RUNDECK_INSTANCES -u RUNDECK_API_VERSION NODE_OPTIONS=--experimental-vm-modules jest --watch",
     "validate": "npm run build && npm test && node dist/__tests__/run-all-validations.js",
-    "inspect": "npm run build && mcp-inspector --config ./inspector.config.json --server rundeck-mcp"
+    "inspect": "npm run build && mcp-inspector --config ./inspector.config.json --server rundeck-mcp",
+    "build:card": "node scripts/build-card.mjs",
+    "pretest": "npm run build:card"
   },
   "keywords": [
     "mcp",
@@ -41,11 +43,12 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
+    "@modelcontextprotocol/client": "2.3.1",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/server": "2.3.1",
     "marked": "18.1.3",
     "yaml": "2.9.1",
-    "zod": "4.6.7",
-    "@modelcontextprotocol/server": "2.3.1",
-    "@modelcontextprotocol/client": "2.3.1"
+    "zod": "4.6.7"
   },
   "overrides": {
     "hono": "4.13.15",
@@ -60,6 +63,7 @@
     "@types/jest": "30.0.0",
     "@types/node": "24.13.3",
     "concurrently": "10.0.6",
+    "esbuild": "0.28.2",
     "jest": "30.5.2",
     "jest-util": "30.5.1",
     "nodemon": "3.1.14",
