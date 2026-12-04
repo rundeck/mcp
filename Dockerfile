@@ -29,6 +29,8 @@ RUN --mount=type=secret,id=cloudsmith_token sh -c '\
 # Compile TypeScript
 COPY tsconfig.json ./
 COPY src/ ./src/
+# Bundles the MCP Apps card (src/apps/card-app) before tsc; see `npm run build`.
+COPY scripts/build-card.mjs ./scripts/
 # Bakes the release version into the User-Agent header (src/tools/api.ts's
 # USER_AGENT constant). Passed as --build-arg by CI on tagged builds; stays
 # "SNAPSHOT" otherwise (default below, and on any build that doesn't pass it).

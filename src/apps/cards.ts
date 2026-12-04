@@ -5,12 +5,13 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { rundeckApiCall } from "../tools/api.js";
+import { RESOURCE_MIME_TYPE, RESOURCE_URI_META_KEY } from "@modelcontextprotocol/ext-apps";
 import { configManager } from "../config.js";
 
 export const CARD_URI = "ui://rundeck/card";
-export const CARD_MIME = "text/html;profile=mcp-app";
+export const CARD_MIME = RESOURCE_MIME_TYPE;
 /** Tool `_meta` linking a tool to the card (current key + the legacy flat key). */
-export const CARD_TOOL_META = { ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI };
+export const CARD_TOOL_META = { ui: { resourceUri: CARD_URI }, [RESOURCE_URI_META_KEY]: CARD_URI };
 
 export const showJobSchema = z.object({
   project: z.string().describe("Rundeck project."),

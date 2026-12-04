@@ -5,6 +5,7 @@
 import { jest } from "@jest/globals";
 import { showJob, runJob, executionCard, executionStatus, showRunners, currentInstanceTag, CARD_TOOL_META, CARD_URI } from "../../apps/cards.js";
 import { CARD_HTML } from "../../apps/card-html.js";
+import { cls, jobHtml, runPrompt } from "../../apps/card-app/view.js";
 import { configManager } from "../../config.js";
 
 const mockFetch = jest.fn<typeof fetch>();
@@ -38,13 +39,14 @@ beforeEach(() => {
 describe("card resource", () => {
   it("links tools to the card and serves an MCP App page", () => {
     expect(CARD_TOOL_META.ui.resourceUri).toBe(CARD_URI);
+    expect(CARD_TOOL_META["ui/resourceUri"]).toBe(CARD_URI);
+    // The page inlines the bundled MCP Apps SDK, which performs the ui/initialize handshake.
     expect(CARD_HTML).toContain("ui/initialize");
+    expect(CARD_HTML).not.toContain("</script></script>");
     expect(CARD_HTML).not.toContain("run_remote_command");
   });
 
   it("classifies unhealthy/disconnected runners as bad, not ok", () => {
-    const m = CARD_HTML.match(/function cls\(st\)\{[^\n]*\}/);
-    const cls = new Function(`${m![0]}; return cls;`)() as (s: string) => string;
     expect(cls("Unhealthy")).toBe("bad");
     expect(cls("Disconnected")).toBe("bad");
     expect(cls("Healthy")).toBe("ok");
@@ -216,10 +218,28 @@ describe("review round 2", () => {
     expect(r.text).toContain(`instance ${currentInstanceTag()}`);
   });
 
-  it("renders secure options as password fields before the enforced-choice select", () => {
-    const i = CARD_HTML.indexOf("if(o.secure){input=");
-    expect(i).toBeGreaterThan(0);
-    expect(i).toBeLessThan(CARD_HTML.indexOf("o.enforced){"));
-    expect(CARD_HTML).toContain('Pass instance "');
+  it("renders secure options as password fields even with enforced choices", () => {
+    const html = jobHtml({ options: [{ name: "token", secure: true, enforced: true, values: ["a", "b"], value: "a" }] });
+    expect(html).toContain('data-secure="1" type="password"');
+    expect(html).not.toContain("<select");
+  });
+
+  it("renders multivalued and optional enforced options", () => {
+    const multi = jobHtml({ options: [{ name: "r", enforced: true, multivalued: true, delimiter: ";", values: ["a", "b", "c"], value: "a;c" }] });
+    expect(multi).toContain('multiple data-delim=";"');
+    expect(multi).toContain('<option value="a" selected>');
+    expect(multi).not.toContain('<option value="b" selected>');
+    expect(multi).toContain('<option value="c" selected>');
+    const optional = jobHtml({ options: [{ name: "env", enforced: true, values: ["dev", "prod"] }] });
+    expect(optional).toContain('<option value="" selected></option>');
+    const required = jobHtml({ options: [{ name: "env", required: true, enforced: true, values: ["dev", "prod"] }] });
+    expect(required).not.toContain('<option value=""');
+  });
+
+  it("keeps secrets out of the chat fallback and names the instance", () => {
+    const text = runPrompt({ project: "ops", name: "Deploy", id: JOB_ID, instance: "abc123" }, { token: "s3cret", svc: "web" }, new Set(["token"]));
+    expect(text).not.toContain("s3cret");
+    expect(text).toContain("token=(secure, not shown)");
+    expect(text).toContain('Pass instance "abc123" to run_job.');
   });
 });

@@ -10,6 +10,9 @@ export default {
     'src/**/*.ts',
     '!src/**/*.d.ts',
     '!src/index.ts',
+    // Browser entry (DOM + host bridge) and its generated bundle: covered through view.ts.
+    '!src/apps/card-app/main.ts',
+    '!src/apps/card-app/bundle.gen.ts',
   ],
   coverageThreshold: {
     global: {
