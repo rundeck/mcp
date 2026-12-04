@@ -64,7 +64,7 @@ import { requestDestructiveConfirmation, type DestructiveAction } from "./utils/
 import { prompts, getPrompt } from "./prompts/index.js";
 import { ASK_USER_ERROR_TRAILER, ASK_USER_LINE } from "./utils/escalation.js";
 import {
-  CARD_URI, CARD_MIME, CARD_TOOL_META,
+  CARD_URI, CARD_MIME, CARD_TOOL_META, redactCardArgs,
   showJobSchema, runJobSchema, executionStatusSchema, showRunnersSchema,
   SHOW_JOB_DESCRIPTION, RUN_JOB_DESCRIPTION, EXECUTION_STATUS_DESCRIPTION, SHOW_RUNNERS_DESCRIPTION,
   showJob, runJob, executionStatus, showRunners, type CardResult,
@@ -385,8 +385,9 @@ ${ASK_USER_LINE}`,
 
 server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Promise<CallToolResult | InputRequiredResult> => {
   const { name, arguments: args } = request.params;
-  logger.logRequest("tools/call", request.params);
-  logger.logToolCall(name, args);
+  const safeArgs = redactCardArgs(name, args);
+  logger.logRequest("tools/call", { ...request.params, arguments: safeArgs });
+  logger.logToolCall(name, safeArgs);
 
   try {
     switch (name) {

@@ -24,7 +24,8 @@ export function badge(status: unknown): string {
 }
 
 export function link(url: unknown, text?: string): string {
-  return url ? `<a data-url="${esc(url)}">${esc(text || "Open in Rundeck")} ↗</a>` : "";
+  // A native button (keyboard-focusable); main.ts opens the URL through the host.
+  return url ? `<button type="button" class="link" data-url="${esc(url)}">${esc(text || "Open in Rundeck")} ↗</button>` : "";
 }
 
 /** First paragraph of a job/runner description. */
@@ -38,10 +39,12 @@ export function isRunning(status: unknown): boolean {
 
 function optionInput(o: CardData): string {
   const name = esc(o.name);
+  // The option name labels the control for screen readers (the table cell is not a <label>).
+  const label = ` aria-label="${name}"`;
   const placeholder = o.required ? "required" : "optional";
   // Secure options are always a password field, even with enforced choices: their value must never be shown.
   if (o.secure) {
-    return `<input data-opt="${name}" data-secure="1" type="password" autocomplete="off" value="" placeholder="${placeholder}">`;
+    return `<input data-opt="${name}"${label} data-secure="1" type="password" autocomplete="off" value="" placeholder="${placeholder}">`;
   }
   if (o.enforced && Array.isArray(o.values) && o.values.length) {
     const multi = !!o.multivalued;
@@ -52,9 +55,9 @@ function optionInput(o: CardData): string {
     const opts = o.values
       .map((v: unknown) => `<option value="${esc(v)}"${selected.includes(String(v)) ? " selected" : ""}>${esc(v)}</option>`)
       .join("");
-    return `<select data-opt="${name}"${multi ? ` multiple data-delim="${esc(delim)}"` : ""}>${empty}${opts}</select>`;
+    return `<select data-opt="${name}"${label}${multi ? ` multiple data-delim="${esc(delim)}"` : ""}>${empty}${opts}</select>`;
   }
-  return `<input data-opt="${name}" value="${esc(o.value || "")}" placeholder="${placeholder}">`;
+  return `<input data-opt="${name}"${label} value="${esc(o.value || "")}" placeholder="${placeholder}">`;
 }
 
 export function jobHtml(d: CardData): string {

@@ -24,7 +24,7 @@ table{width:100%;border-collapse:collapse;margin-top:10px}td{padding:4px 0;verti
 input,select{width:100%;font:inherit;color:var(--fg);background:var(--chip);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
 .actions{display:flex;gap:8px;margin-top:12px;align-items:center}
 button{font:inherit;border-radius:6px;border:1px solid var(--line);background:var(--chip);color:var(--fg);padding:5px 14px;cursor:pointer;white-space:nowrap;flex:none}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button:disabled{opacity:.5;cursor:default}
+button.link{background:none;border:0;padding:0;color:var(--accent)}button.link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button:disabled{opacity:.5;cursor:default}
 pre{background:var(--chip);border:1px solid var(--line);border-radius:6px;padding:8px;margin:10px 0 0;max-height:220px;overflow:auto;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap}
 .err{color:var(--bad);font-size:13px;margin-top:8px}.empty{color:var(--muted)}
 `;

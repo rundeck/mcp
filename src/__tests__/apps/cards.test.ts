@@ -3,7 +3,7 @@
  */
 
 import { jest } from "@jest/globals";
-import { showJob, runJob, executionCard, executionStatus, showRunners, currentInstanceTag, CARD_TOOL_META, CARD_URI } from "../../apps/cards.js";
+import { showJob, runJob, executionCard, executionStatus, showRunners, currentInstanceTag, redactCardArgs, CARD_TOOL_META, CARD_URI } from "../../apps/cards.js";
 import { CARD_HTML } from "../../apps/card-html.js";
 import { cls, jobHtml, runPrompt } from "../../apps/card-app/view.js";
 import { configManager } from "../../config.js";
@@ -73,7 +73,8 @@ describe("showJob", () => {
   });
 
   it("mentions the card only when the client renders MCP Apps", async () => {
-    route({ [`GET /job/${JOB_ID}`]: [{ name: "Deploy", options: [] }], [`GET /job/${JOB_ID}/executions`]: [500, {}] });
+    route({ [`GET /job/${JOB_ID}/info`]: { project: "demo" },
+      [`GET /job/${JOB_ID}`]: [{ name: "Deploy", options: [] }], [`GET /job/${JOB_ID}/executions`]: [500, {}] });
     const r = await showJob({ project: "demo", job: JOB_ID }, true);
     expect(r.text).toContain("card with a Run button");
     expect(r.data.lastExecution).toBeUndefined();
@@ -86,6 +87,7 @@ describe("showJob", () => {
 
   it("never exposes secure option values", async () => {
     route({
+      [`GET /job/${JOB_ID}/info`]: { project: "demo" },
       [`GET /job/${JOB_ID}`]: [{ name: "Deploy", options: [{ name: "token", secure: true, value: "s3cret" }, { name: "svc", value: "web" }] }],
       [`GET /job/${JOB_ID}/executions`]: { executions: [] },
     });
@@ -197,6 +199,7 @@ describe("showRunners", () => {
 describe("review round 2", () => {
   it("refuses to label data with another instance when rundeck_connect switches mid-call", async () => {
     route({
+      [`GET /job/${JOB_ID}/info`]: { project: "ops" },
       [`GET /job/${JOB_ID}`]: [{ name: "Deploy", options: [] }],
       [`GET /job/${JOB_ID}/executions`]: { executions: [] },
     });
@@ -210,6 +213,7 @@ describe("review round 2", () => {
 
   it("keeps multivalued metadata and tells the model which instance to pass", async () => {
     route({
+      [`GET /job/${JOB_ID}/info`]: { project: "ops" },
       [`GET /job/${JOB_ID}`]: [{ name: "Deploy", options: [{ name: "regions", enforced: true, multivalued: true, delimiter: ";", values: ["a", "b"] }] }],
       [`GET /job/${JOB_ID}/executions`]: { executions: [] },
     });
@@ -241,5 +245,58 @@ describe("review round 2", () => {
     expect(text).not.toContain("s3cret");
     expect(text).toContain("token=(secure, not shown)");
     expect(text).toContain('Pass instance "abc123" to run_job.');
+  });
+});
+
+describe("review round 3", () => {
+  it("refuses a job UUID from another project", async () => {
+    route({ [`GET /job/${JOB_ID}/info`]: { project: "prod" } });
+    await expect(showJob({ project: "staging", job: JOB_ID })).rejects.toThrow("is in project prod, not staging");
+  });
+
+  it("never sends a secure option's allowed values", async () => {
+    route({
+      [`GET /job/${JOB_ID}/info`]: { project: "demo" },
+      [`GET /job/${JOB_ID}`]: [{ name: "Deploy", options: [{ name: "key", secure: true, enforced: true, values: ["k1", "k2"] }] }],
+      [`GET /job/${JOB_ID}/executions`]: { executions: [] },
+    });
+    const r = await showJob({ project: "demo", job: JOB_ID });
+    expect(JSON.stringify(r.data)).not.toContain("k1");
+  });
+
+  it("redacts card option values before logging", () => {
+    expect(redactCardArgs("run_job", { job_id: "x", options: { token: "s3cret" } })).toEqual({ job_id: "x", options: { token: "[redacted]" } });
+    expect(redactCardArgs("api_call", { options: { a: "b" } })).toEqual({ options: { a: "b" } });
+  });
+
+  it("only uses a node that is the runner itself as its node filter", async () => {
+    route({
+      "GET /project/a/runnerManagement/runners": { runners: [{ id: "r1", name: "linux" }] },
+      "GET /project/a/resources": { db1: { nodename: "db1", osFamily: "linux" }, "pod-1": { runnerId: "r1" } },
+    });
+    const r = await showRunners({ project: "a" });
+    expect((r.data.runners as any[])[0].node).toBeUndefined();
+  });
+
+  it("does not combine runners and nodes from two instances", async () => {
+    route({
+      "GET /project/a/runnerManagement/runners": { runners: [{ id: "r1", name: "eks" }] },
+      "GET /project/a/resources": { eks: { nodename: "eks" } },
+    });
+    const inner = mockFetch.getMockImplementation()!;
+    mockFetch.mockImplementationOnce(async (input, init) => {
+      const res = await inner(input, init);
+      configManager.setRundeckConnection("https://prod.example.com", "other-token");
+      return res;
+    });
+    await expect(showRunners({ project: "a" })).rejects.toThrow("different Rundeck instance");
+  });
+
+  it("gives every option control an accessible name and links are buttons", () => {
+    const html = jobHtml({ permalink: "https://r/job", options: [{ name: "svc" }, { name: "env", enforced: true, values: ["a"] }] });
+    expect(html).toContain('data-opt="svc" aria-label="svc"');
+    expect(html).toContain('data-opt="env" aria-label="env"');
+    expect(html).toContain('<button type="button" class="link" data-url="https://r/job">');
+    expect(html).not.toContain("<a ");
   });
 });

@@ -71,7 +71,14 @@ async function get(endpoint: string, query_params: Record<string, string> | unde
 }
 
 async function resolveJobId(project: string, job: string, tag: string): Promise<string> {
-  if (UUID.test(job)) return job;
+  if (UUID.test(job)) {
+    // A UUID is global: make sure it belongs to the requested project, or the card would show one project and run another.
+    const info = await get(`/job/${job}/info`, undefined, tag);
+    if (info?.project !== project) {
+      throw new Error(`Job ${job} is in project ${info?.project ?? "(unknown)"}, not ${project}. Use its real project.`);
+    }
+    return job;
+  }
   const i = job.lastIndexOf("/");
   const name = i >= 0 ? job.slice(i + 1) : job;
   const group = i >= 0 ? job.slice(0, i) : undefined;
@@ -110,7 +117,8 @@ export async function showJob(params: z.infer<typeof showJobSchema>, uiSupported
       secure,
       multivalued: !!o.multivalued,
       delimiter: o.multivalued ? String(o.delimiter || ",") : undefined,
-      values: Array.isArray(o.values) ? o.values : undefined,
+      // A secure option's allowed values can include the secret itself: never send them out.
+      values: !secure && Array.isArray(o.values) ? o.values : undefined,
       // Never echo a secret value back (not even a proposed one); the user types it in the card.
       value: secure ? "" : proposed[o.name] ?? o.value ?? "",
       description: o.description,
@@ -250,8 +258,10 @@ function runnerDetails(r: any): [string, string][] | undefined {
  * fall back to an attribute match when no node has that name, because nodes
  * discovered through the runner (e.g. Kubernetes pods) also carry its id.
  */
-async function projectRunners(project: string): Promise<Omit<RunnerInfo, "projects">[]> {
+async function projectRunners(project: string, tag: string): Promise<Omit<RunnerInfo, "projects">[]> {
+  assertSameInstance(tag);
   const res = await rundeckApiCall({ endpoint: `/project/${encodeURIComponent(project)}/runnerManagement/runners`, method: "GET" });
+  assertSameInstance(tag);
   // OSS has no runners API (404): no runners. Any other error is real and must surface.
   if (res.status === 404) return [];
   if (res.status >= 400) {
@@ -261,17 +271,18 @@ async function projectRunners(project: string): Promise<Omit<RunnerInfo, "projec
   if (!Array.isArray(list) || !list.length) return [];
   let nodes: Record<string, Record<string, unknown>> = {};
   try {
-    const n = await get(`/project/${encodeURIComponent(project)}/resources`, undefined, currentInstanceTag());
+    const n = await get(`/project/${encodeURIComponent(project)}/resources`, undefined, tag);
     if (n && typeof n === "object") nodes = n;
-  } catch {
-    /* the node filter is optional */
+  } catch (err) {
+    // The node filter is optional, but never mix data from another instance.
+    if (/different Rundeck instance/.test((err as Error).message)) throw err;
   }
   const entries = Object.entries(nodes);
   return list.map((r: any) => {
     const keys = [r.id, r.name].filter(Boolean).map(String);
-    const node =
-      entries.find(([name, attrs]) => keys.includes(name) || keys.includes(String((attrs as any)?.nodename ?? "")))?.[0] ??
-      entries.find(([, attrs]) => Object.values(attrs ?? {}).some((v) => keys.includes(String(v))))?.[0];
+    // Only a node that IS the runner (same name/nodename). Matching other attributes picks
+    // unrelated nodes (osFamily "linux") or pods the runner discovered.
+    const node = entries.find(([name, attrs]) => keys.includes(name) || keys.includes(String((attrs as any)?.nodename ?? "")))?.[0];
     return {
       id: String(r.id ?? r.name),
       name: String(r.name ?? r.id),
@@ -286,23 +297,26 @@ async function projectRunners(project: string): Promise<Omit<RunnerInfo, "projec
 
 export async function showRunners(params: z.infer<typeof showRunnersSchema>): Promise<CardResult> {
   const p = showRunnersSchema.parse(params ?? {});
+  // One instance for the whole aggregation: never combine runners and nodes from two connections.
+  const tag = currentInstanceTag();
   let projects: string[];
   if (p.project) {
     projects = [p.project];
   } else {
-    const list = await get("/projects", undefined, currentInstanceTag());
+    const list = await get("/projects", undefined, tag);
     projects = (Array.isArray(list) ? list : []).map((x: any) => String(x.name));
   }
   // Names are only unique within a scope, so merge by runner id.
   const byId = new Map<string, RunnerInfo>();
   for (const project of projects) {
-    for (const r of await projectRunners(project)) {
+    for (const r of await projectRunners(project, tag)) {
       const cur = byId.get(r.id) ?? { ...r, projects: [] };
       cur.projects.push(project);
       cur.node = cur.node ?? r.node;
       byId.set(r.id, cur);
     }
   }
+  assertSameInstance(tag);
   const runners = [...byId.values()];
   const text = runners.length
     ? runners
@@ -310,5 +324,13 @@ export async function showRunners(params: z.infer<typeof showRunnersSchema>): Pr
           (r.node ? ` · node filter \`name: ${r.node}\`` : ""))
         .join("\n")
     : "No runners found" + (p.project ? ` in project ${p.project}` : "") + ".";
-  return { text, data: { kind: "runners", runners } };
+  return { text, data: { kind: "runners", instance: tag, runners } };
+}
+
+/** Tool arguments safe to log: option values of the card tools may be secrets typed in the card. */
+export function redactCardArgs(name: string, args: unknown): unknown {
+  if ((name !== "run_job" && name !== "show_job") || !args || typeof args !== "object") return args;
+  const a = args as Record<string, unknown>;
+  if (!a.options || typeof a.options !== "object") return args;
+  return { ...a, options: Object.fromEntries(Object.keys(a.options as object).map((k) => [k, "[redacted]"])) };
 }
