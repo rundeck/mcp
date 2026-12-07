@@ -17,6 +17,8 @@ describe("telemetry", () => {
     delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     delete process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT;
     delete process.env.OTEL_METRICS_EXPORTER;
+    delete process.env.OTEL_SDK_DISABLED;
+    delete process.env.OTEL_METRIC_EXPORT_INTERVAL;
   });
 
   afterEach(async () => {
@@ -31,6 +33,19 @@ describe("telemetry", () => {
   it("shouldEnableTelemetry is true when OTLP endpoint is set", () => {
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4317";
     expect(shouldEnableTelemetry()).toBe(true);
+  });
+
+  it("shouldEnableTelemetry is false with OTEL_METRICS_EXPORTER=otlp but no endpoint", () => {
+    process.env.OTEL_METRICS_EXPORTER = "otlp";
+    expect(shouldEnableTelemetry()).toBe(false);
+  });
+
+  it("initTelemetry does not throw with otlp exporter and a sub-30s export interval", () => {
+    process.env.OTEL_METRICS_EXPORTER = "otlp";
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4317";
+    process.env.OTEL_METRIC_EXPORT_INTERVAL = "10000";
+    expect(() => initTelemetry()).not.toThrow();
+    expect(isTelemetryEnabled()).toBe(true);
   });
 
   it("initTelemetry stays off when disabled", () => {

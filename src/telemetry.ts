@@ -5,9 +5,8 @@
 
 import { metrics } from "@opentelemetry/api";
 import type { CallToolResult, InputRequiredResult } from "@modelcontextprotocol/server";
-import { NodeSDK } from "@opentelemetry/sdk-node";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-grpc";
-import { PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { Resource } from "@opentelemetry/resources";
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from "@opentelemetry/semantic-conventions";
 import { USER_AGENT } from "./tools/api.js";
@@ -24,7 +23,7 @@ const TOOLS_HIT_RUNDECK = new Set([
 
 export type ToolCallOutcome = "success" | "error" | "guidance" | "input_required";
 
-let sdk: NodeSDK | undefined;
+let meterProvider: MeterProvider | undefined;
 let enabled = false;
 
 export function isTelemetryEnabled(): boolean {
@@ -41,10 +40,9 @@ export function shouldEnableTelemetry(): boolean {
   const endpoint =
     process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT?.trim() ||
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
-  if (endpoint) {
-    return true;
-  }
-  return process.env.OTEL_METRICS_EXPORTER === "otlp";
+  // Opt-in contract: export only when an endpoint is explicitly configured.
+  // OTEL_METRICS_EXPORTER=otlp alone does not enable export to the SDK default endpoint.
+  return Boolean(endpoint);
 }
 
 export function initTelemetry(): void {
@@ -55,22 +53,25 @@ export function initTelemetry(): void {
   const exportIntervalMs = Number(process.env.OTEL_METRIC_EXPORT_INTERVAL);
   const interval =
     Number.isFinite(exportIntervalMs) && exportIntervalMs > 0 ? exportIntervalMs : 60_000;
-  // SDK default exportTimeoutMillis is 30s; interval must be >= timeout or sdk.start() throws.
+  // SDK default exportTimeoutMillis is 30s; the reader requires interval >= timeout.
   const exportTimeoutMillis = Math.min(30_000, interval);
 
-  sdk = new NodeSDK({
+  // Metrics-only MeterProvider (not NodeSDK): NodeSDK.start() also builds its own
+  // env-configured reader with a 30s timeout, which throws for intervals < 30s.
+  meterProvider = new MeterProvider({
     resource: new Resource({
       [ATTR_SERVICE_NAME]: process.env.OTEL_SERVICE_NAME?.trim() || "rundeck-mcp",
       [ATTR_SERVICE_VERSION]: SERVICE_VERSION,
     }),
-    metricReader: new PeriodicExportingMetricReader({
-      exporter: new OTLPMetricExporter(),
-      exportIntervalMillis: interval,
-      exportTimeoutMillis,
-    }),
+    readers: [
+      new PeriodicExportingMetricReader({
+        exporter: new OTLPMetricExporter(),
+        exportIntervalMillis: interval,
+        exportTimeoutMillis,
+      }),
+    ],
   });
-
-  sdk.start();
+  metrics.setGlobalMeterProvider(meterProvider);
   enabled = true;
   logger.info(
     "OpenTelemetry metrics export enabled (OTLP gRPC; no /metrics HTTP listener on this process)"
@@ -78,12 +79,17 @@ export function initTelemetry(): void {
 }
 
 export async function shutdownTelemetry(): Promise<void> {
-  if (!sdk) {
+  if (!meterProvider) {
     return;
   }
   enabled = false;
-  await sdk.shutdown();
-  sdk = undefined;
+  const provider = meterProvider;
+  meterProvider = undefined;
+  // Instruments are cached against the old provider; drop them so a re-init rebinds.
+  toolCallsCounter = undefined;
+  toolDurationHistogram = undefined;
+  metrics.disable();
+  await provider.shutdown();
 }
 
 function getMeter() {

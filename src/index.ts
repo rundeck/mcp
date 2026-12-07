@@ -512,7 +512,11 @@ server.setRequestHandler('tools/call', async (request, ctx: ServerContext): Prom
         }
         const resourceSourceParams = rundeckManageResourceSourceSchema.parse(args);
         const resourceSourceResult = await rundeckManageResourceSource(resourceSourceParams);
-        return { content: [{ type: "text", text: JSON.stringify(resourceSourceResult, null, 2) }] };
+        return {
+          content: [{ type: "text", text: JSON.stringify(resourceSourceResult, null, 2) }],
+          // Non-2xx Rundeck responses are failures, both for the client and for tool metrics.
+          isError: resourceSourceResult.status < 200 || resourceSourceResult.status >= 300,
+        };
       }
 
       case "docs_search": {

@@ -90,7 +90,7 @@ The server supports the following environment variables:
 - **OpenTelemetry metrics (optional, OTLP push):** When an OTLP endpoint is configured, the server exports `rundeck_mcp_tool_calls` and `rundeck_mcp_tool_duration_ms` (labels: `tool`, `outcome`, `rundeck_api`). There is no HTTP `/metrics` listener on the MCP process itself.
   - **`OTEL_SDK_DISABLED`**: Set to `true` or `1` to turn export off.
   - **`OTEL_METRICS_EXPORTER`**: Set to `otlp` to export (with an endpoint below), or `none` to disable.
-  - **`OTEL_EXPORTER_OTLP_ENDPOINT`**: Collector URL for **gRPC** metrics (e.g. `http://localhost:4317`). Export stays off unless this or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` is set (unless `OTEL_METRICS_EXPORTER=otlp` alone, which uses the SDK default endpoint).
+  - **`OTEL_EXPORTER_OTLP_ENDPOINT`**: Collector URL for **gRPC** metrics (e.g. `http://localhost:4317`). Export stays off unless this or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` is set. `OTEL_METRICS_EXPORTER=otlp` alone does not enable export.
   - **`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`**: Metrics-only OTLP URL; overrides the generic endpoint for metrics.
   - **`OTEL_SERVICE_NAME`**: Default `rundeck-mcp`.
   - **`OTEL_METRIC_EXPORT_INTERVAL`**: Export period in ms; default `60000`.
